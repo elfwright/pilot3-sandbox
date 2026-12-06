@@ -85,22 +85,25 @@ def test_every_boot_wait_is_bounded_at_120s_and_tails_that_parts_log():
 def run_wait(
     limit: str, until: str, on_fail: str, log: Path
 ) -> subprocess.CompletedProcess:
-    # As written, with the limit cut to 1 s, the log moved to `log` and every URL closed.
+    # As written, under the limit `limit`, with the log moved to `log` and every URL closed.
     until = re.sub(r"http://\S+?(?=[;'])", "http://127.0.0.1:1/", until)
     command = f"timeout {limit} sh -c '{until}' \\\n  {on_fail}"
-    command = re.sub(r"/tmp/\w+\.log", str(log), command).replace(
-        f"timeout {limit} ", "timeout 1 ", 1
-    )
+    command = re.sub(r"/tmp/\w+\.log", str(log), command)
     return subprocess.run(
-        ["bash", "-c", command], check=False, capture_output=True, text=True, timeout=30
+        ["bash", "-c", command],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=150,
     )
 
 
 def test_a_boot_wait_that_runs_out_fails_and_prints_its_log_tail(tmp_path):
     log = tmp_path / "part.log"
-    for limit, until, on_fail, _ in boot_waits():
+    for _, until, on_fail, _ in boot_waits():
         log.write_text("first line\nlast line before the timeout\n")
-        result = run_wait(limit, until, on_fail, log)
+        # Cut to 1 s: this wait is meant to run out.
+        result = run_wait("1", until, on_fail, log)
         assert result.returncode != 0, until
         assert result.stdout.endswith("last line before the timeout\n"), until
 
@@ -111,6 +114,7 @@ def test_a_boot_wait_ends_once_its_line_is_logged(tmp_path):
     assert len(greps) == 3
     for limit, until, on_fail, _ in greps:
         log.write_text(re.search(r'grep -q "([^"]+)"', until).group(1) + "\n")
+        # The playbook's own limit: the wait must end on reading its line, not on a cut limit.
         result = run_wait(limit, until, on_fail, log)
         assert (result.returncode, result.stdout) == (0, ""), until
 
@@ -296,12 +300,18 @@ def test_cache_flow_settle_wait_that_runs_out_fails_and_prints_the_workers_log_t
         for b in re.findall(r"```bash\n(.*?)```", FLOW_5, re.DOTALL)
         if "SELECT status FROM creatives" in b
     )
-    # Step 2 as written, with each limit cut to 1 s and the logs moved to tmp_path.
+    # Step 2 as written, with the logs moved to tmp_path.
     command = re.sub(r"^   ", "", block, flags=re.MULTILINE)
-    command = re.sub(r"\btimeout \d+ ", "timeout 1 ", command)
-    command = command.replace(".venv/bin/python", sys.executable)
     for part in ("poller", "worker"):
         command = command.replace(f"/tmp/{part}.log", str(tmp_path / f"{part}.log"))
+    # Only the pending run's status wait, which is meant to run out, is cut to 1 s. Every other
+    # wait keeps the playbook's own limit and ends as soon as it reads its answer.
+    runs_out, cut = re.subn(
+        r"\btimeout \d+ (?=\.venv/bin/python )", "timeout 1 ", command
+    )
+    assert cut == 1
+    runs_out = runs_out.replace(".venv/bin/python", sys.executable)
+    as_written = command.replace(".venv/bin/python", sys.executable)
     creative = str(uuid.uuid4())
     (tmp_path / "poller.log").write_text(f"started tag-{creative}\n")
     (tmp_path / "worker.log").write_text("first line\nlast line before the timeout\n")
@@ -315,14 +325,14 @@ def test_cache_flow_settle_wait_that_runs_out_fails_and_prints_the_workers_log_t
         ),
     }
 
-    def settle() -> subprocess.CompletedProcess:
+    def settle(command: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["bash", "-c", command],
             env=env,
             check=False,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=150,
         )
 
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
@@ -339,11 +349,11 @@ def test_cache_flow_settle_wait_that_runs_out_fails_and_prints_the_workers_log_t
                 ),
                 (creative,),
             )
-            pending = settle()
+            pending = settle(runs_out)
             conn.execute(
                 sql.SQL("UPDATE {}.creatives SET status = 'tagged'").format(schema)
             )
-            tagged = settle()
+            tagged = settle(as_written)
         finally:
             conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(schema))
     assert pending.returncode != 0
