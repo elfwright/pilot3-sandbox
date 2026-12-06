@@ -20,7 +20,7 @@ Run these from the repository root. Each long-running process logs to its own fi
 1. Create the Python environment:
 
    ```bash
-   python3 -m venv .venv && .venv/bin/pip install -q -r orchestrator/requirements.txt
+   python3 -m venv .venv && .venv/bin/pip install -q -r orchestrator/requirements.txt -r orchestrator/requirements-dev.txt
    ```
 
 2. Prepare the database:
