@@ -33,8 +33,8 @@ Run these from the repository root, in order. Each long-running process logs to 
 under `/tmp`.
 
 Every wait is bounded: `timeout` gives it at most 120 s. Where one runs out, its command prints
-the last 50 lines of that part's log and fails. Stop the round there and report those lines; do
-not retry the wait with a longer limit.
+the last 100 lines of that part's log and fails: a failed Temporal connect's traceback runs past
+50. Stop the round there and report those lines; do not retry the wait with a longer limit.
 
 1. Create the Python environment:
 
@@ -97,9 +97,9 @@ not retry the wait with a longer limit.
    ENV_TYPE=local TAGGER_URL=https://tagger.invalid .venv/bin/python -m orchestrator.worker > /tmp/worker.log 2>&1 &
    ENV_TYPE=local .venv/bin/python -m orchestrator.poller > /tmp/poller.log 2>&1 &
    timeout 120 sh -c 'until grep -q "worker polling task queue sandbox-task-queue" /tmp/worker.log; do sleep 1; done' \
-     || { echo "worker: not polling within 120 s; last lines of /tmp/worker.log:"; tail -n 50 /tmp/worker.log; false; }
+     || { echo "worker: not polling within 120 s; last lines of /tmp/worker.log:"; tail -n 100 /tmp/worker.log; false; }
    timeout 120 sh -c 'until grep -q "poller started" /tmp/poller.log; do sleep 1; done' \
-     || { echo "poller: not started within 120 s; last lines of /tmp/poller.log:"; tail -n 50 /tmp/poller.log; false; }
+     || { echo "poller: not started within 120 s; last lines of /tmp/poller.log:"; tail -n 100 /tmp/poller.log; false; }
    ```
 
    The waits look for `worker polling task queue sandbox-task-queue` and `poller started`. If
@@ -114,7 +114,7 @@ not retry the wait with a longer limit.
    STANDIN_ORG_ID=00000000-0000-4000-8000-00000000a001 DB_USER=rls_user DB_PASSWORD="$RLS_PASSWORD" \
      /tmp/sandbox-server > /tmp/backend.log 2>&1 &
    timeout 120 sh -c 'until grep -q "msg=listening" /tmp/backend.log; do sleep 1; done' \
-     || { echo "backend: no listening line within 120 s; last lines of /tmp/backend.log:"; tail -n 50 /tmp/backend.log; false; }
+     || { echo "backend: no listening line within 120 s; last lines of /tmp/backend.log:"; tail -n 100 /tmp/backend.log; false; }
    grep "msg=listening" /tmp/backend.log
    ```
 
@@ -133,14 +133,14 @@ not retry the wait with a longer limit.
    npm --prefix frontend run build
    npm --prefix frontend run preview -- --host 127.0.0.1 --port 9000 --strictPort > /tmp/frontend.log 2>&1 &
    timeout 120 sh -c 'until curl -fs -o /dev/null http://127.0.0.1:9000/; do sleep 1; done' \
-     || { echo "frontend: not serving within 120 s; last lines of /tmp/frontend.log:"; tail -n 50 /tmp/frontend.log; false; }
+     || { echo "frontend: not serving within 120 s; last lines of /tmp/frontend.log:"; tail -n 100 /tmp/frontend.log; false; }
    ```
 
 8. Check `/healthz`:
 
    ```bash
    timeout 120 sh -c 'until curl -fs -o /dev/null http://localhost:8082/healthz; do sleep 1; done' \
-     || { echo "backend: no /healthz within 120 s; last lines of /tmp/backend.log:"; tail -n 50 /tmp/backend.log; false; }
+     || { echo "backend: no /healthz within 120 s; last lines of /tmp/backend.log:"; tail -n 100 /tmp/backend.log; false; }
    curl -s http://localhost:8082/healthz
    ```
 
@@ -233,13 +233,13 @@ settled. Never use a creative flow 4 already read: its first read here can alrea
 
    ```bash
    timeout 60 sh -c "until grep -q 'started tag-$id' /tmp/poller.log; do sleep 1; done" \
-     || { echo "poller: no started tag-$id within 60 s; last lines of /tmp/poller.log:"; tail -n 50 /tmp/poller.log; false; }
+     || { echo "poller: no started tag-$id within 60 s; last lines of /tmp/poller.log:"; tail -n 100 /tmp/poller.log; false; }
    timeout 60 .venv/bin/python -c 'import os, sys, time, psycopg
    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
        while (status := conn.execute("SELECT status FROM creatives WHERE id = %s", (sys.argv[1],)).fetchone()[0]) == "pending":
            time.sleep(1)
    print(status)' "$id" \
-     || { echo "creative $id: still pending after 60 s; last lines of /tmp/worker.log:"; tail -n 50 /tmp/worker.log; false; }
+     || { echo "creative $id: still pending after 60 s; last lines of /tmp/worker.log:"; tail -n 100 /tmp/worker.log; false; }
    ```
 
    It prints `tagged`.
