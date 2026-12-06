@@ -93,7 +93,7 @@ async def test_http_client_posts_the_request(tagging_service):
 
 
 @pytest.mark.parametrize("status", [400, 404, 422])
-async def test_http_client_4xx_is_not_retryable(tagging_service, status):
+async def test_http_client_other_4xx_is_not_retryable(tagging_service, status):
     url, _, state = tagging_service
     state["status"] = status
     with pytest.raises(TaggingRejected, match=f"HTTP {status}"):
