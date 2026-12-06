@@ -11,6 +11,7 @@ import asyncio
 import json
 import urllib.error
 import urllib.request
+from http import HTTPStatus
 from pathlib import Path
 from typing import Protocol
 
@@ -22,6 +23,10 @@ from orchestrator.models.tag_result import TagResult
 FAIL_TAGGING_USER_REQUEST_ERROR = "FAIL_TAGGING_USER_REQUEST_ERROR"
 
 MOCK_RESULTS = Path(__file__).with_name("mock_results.json")
+
+# The 4xx answers that ask the caller to try again. They are not refusals: they take the same
+# bare raise a 5xx answer does, so Temporal retries the call. Every other 4xx is a refusal.
+RETRYABLE_4XX = frozenset({HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS})
 
 
 class TaggingRejected(Exception):
@@ -74,7 +79,7 @@ class HttpTaggerClient:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return resp.read()
         except urllib.error.HTTPError as e:
-            if 400 <= e.code < 500:
+            if 400 <= e.code < 500 and e.code not in RETRYABLE_4XX:
                 raise TaggingRejected(
                     f"tagging service refused the request: HTTP {e.code}"
                 ) from e

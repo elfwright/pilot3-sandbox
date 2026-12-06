@@ -31,8 +31,8 @@ Check these, specific to this repository:
   - `workflows.py` stays free of I/O imports.
   - Changing the workflow's steps uses `workflow.patched` or a new workflow type.
   - Activities that give up end with `mark_failed`.
-  - Retryable versus non-retryable errors stay distinct: a refused request (4xx,
-    `TaggingRejected`) is not retried.
+  - Retryable versus non-retryable errors stay distinct: a refused request (a 4xx other than
+    408 and 429, `TaggingRejected`) is not retried; 408, 429 and 5xx answers are.
 - **Frontend**
   - The API base URL and auth mode come only from `VITE_*` variables.
   - Clerk's code stays lazily loaded, so the stand-in build never fetches it.
