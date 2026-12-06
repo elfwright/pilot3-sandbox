@@ -1,5 +1,6 @@
 import json
 import threading
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -91,16 +92,20 @@ async def test_http_client_posts_the_request(tagging_service):
     ]
 
 
-async def test_http_client_4xx_is_not_retryable(tagging_service):
+@pytest.mark.parametrize("status", [400, 404, 422])
+async def test_http_client_other_4xx_is_not_retryable(tagging_service, status):
     url, _, state = tagging_service
-    state["status"] = 422
-    with pytest.raises(TaggingRejected):
+    state["status"] = status
+    with pytest.raises(TaggingRejected, match=f"HTTP {status}"):
         await HttpTaggerClient(url).tag(request("x"))
 
 
-async def test_http_client_5xx_is_retryable(tagging_service):
+@pytest.mark.parametrize("status", [408, 429, 503])
+async def test_http_client_408_429_and_5xx_are_retryable(tagging_service, status):
     url, _, state = tagging_service
-    state["status"] = 503
+    state["status"] = status
     with pytest.raises(Exception) as excinfo:
         await HttpTaggerClient(url).tag(request("x"))
     assert not isinstance(excinfo.value, TaggingRejected)
+    assert isinstance(excinfo.value, urllib.error.HTTPError)
+    assert excinfo.value.code == status
