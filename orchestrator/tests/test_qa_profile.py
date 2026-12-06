@@ -3,7 +3,9 @@
 The playbook's shell and Python snippets are run as written where that needs no live stack.
 """
 
+import asyncio
 import json
+import logging
 import os
 import re
 import subprocess
@@ -113,6 +115,67 @@ def test_a_boot_wait_ends_once_its_line_is_logged(tmp_path):
         assert (result.returncode, result.stdout) == (0, ""), until
 
 
+async def startup_line(part, monkeypatch, caplog) -> str:
+    """The first line `part.main()` logs, with the database, Temporal and the stop signal faked."""
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    stop = asyncio.Event()
+    stop.set()
+    monkeypatch.delenv("TASK_QUEUE", raising=False)
+    monkeypatch.setattr(part.db, "check_owner_role", nothing)
+    monkeypatch.setattr(part, "connect", nothing)
+    monkeypatch.setattr(part, "stop_event", lambda: stop)
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger="orchestrator")
+    await part.main()
+    return caplog.messages[0]
+
+
+async def test_each_boot_grep_waits_in_its_parts_own_log_for_a_line_that_part_writes(
+    monkeypatch, caplog
+):
+    from orchestrator import poller, worker
+    from orchestrator.workflows import DEFAULT_TASK_QUEUE
+
+    needles = {}
+    for _, until, _, tailed in boot_waits():
+        if grep := re.fullmatch(
+            r'until grep -q "([^"]+)" (\S+); do sleep 1; done', until
+        ):
+            needle, grepped = grep.groups()
+            assert grepped == tailed, until
+            needles[tailed] = needle
+
+    class Worker:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+    monkeypatch.setattr(worker, "Worker", Worker)
+    worker_line = await startup_line(worker, monkeypatch, caplog)
+    poller_line = await startup_line(poller, monkeypatch, caplog)
+    # slog's text handler writes a record's message as `msg=<message>`, on the stdout that
+    # /tmp/backend.log holds.
+    main_go = (ROOT / "backend" / "cmd" / "server" / "main.go").read_text()
+    assert "slog.New(slog.NewTextHandler(os.Stdout, nil))" in main_go
+    assert 'log.Info("listening", ' in main_go
+    assert set(needles) == {"/tmp/worker.log", "/tmp/poller.log", "/tmp/backend.log"}
+    assert (
+        needles["/tmp/worker.log"]
+        == worker_line
+        == "worker polling task queue " + DEFAULT_TASK_QUEUE
+    )
+    assert poller_line.startswith(needles["/tmp/poller.log"]), poller_line
+    assert needles["/tmp/backend.log"] == "msg=listening"
+
+
 def test_boot_checks_rls_user_after_migrating_and_starts_worker_and_poller_before_backend():
     order = [
         "go -C database run ./cmd/migrate up",
@@ -192,11 +255,26 @@ def test_boot_stops_when_rls_user_is_superuser_or_bypasses_rls():
         assert "stop the round" in results[kind].stderr
 
 
-def test_cache_flow_reads_only_a_new_creative_once_it_has_settled():
+async def test_cache_flow_reads_only_a_new_creative_once_it_has_settled(caplog):
+    from orchestrator.poller import poll_once
+
+    class Client:
+        async def start_workflow(self, *_args, **_kwargs):
+            return None
+
+    async def pending():
+        return ["$id"]
+
+    caplog.set_level(logging.INFO, logger="orchestrator")
+    await poll_once(Client(), pending, "q")
     create = FLOW_5.index(
         """-H "Authorization: Bearer test-local-user" -H "Content-Type: application/json" \\"""
     )
-    started = FLOW_5.index("until grep -q 'started tag-$id' /tmp/poller.log")
+    # The wait greps the log it tails, for the line the poller writes on starting `tag-$id`.
+    started = FLOW_5.index(
+        f"until grep -q '{caplog.messages[0]}' /tmp/poller.log; do sleep 1; done"
+    )
+    assert re.search(r"tail -n \d+ (\S+);", FLOW_5[started:])[1] == "/tmp/poller.log"
     tagged = FLOW_5.index("SELECT status FROM creatives WHERE id = %s")
     read = FLOW_5.index("http://localhost:8082/v1/creatives/$id")
     assert create < started < tagged < read
