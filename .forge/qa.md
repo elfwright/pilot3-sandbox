@@ -13,9 +13,28 @@ Every declared service has a flow below:
 - Temporal: flow 4
 - the browser: flows 2–4
 
+## Secrets
+
+Never print, echo or screenshot a secret's value. The secrets are `SESSION_SIGNING_KEY`,
+`QA_LOGIN_USER` and `QA_LOGIN_PASSWORD` (`.forge/run-secrets.json`, `.forge/qa-account.json`),
+and the database password in `DATABASE_URL` (`DB_SUPERUSER_PASSWORD` after step 4).
+
+- Name a secret in a command only as its variable (`"$QA_LOGIN_USER"`). Run nothing that shows
+  one: no `echo` or `printf` of it, no `env`, `printenv` or `set -x`, and no `cat` of a file
+  holding one.
+- In the browser, take no screenshot while a sign-in field holds a secret. Read the sign-in
+  form's alert by its text in the page (its `role="alert"` element), and clear both fields
+  before any screenshot of the form.
+- A report that would show a secret names the variable instead.
+
 ## Bring the stack up
 
-Run these from the repository root. Each long-running process logs to its own file under `/tmp`.
+Run these from the repository root, in order. Each long-running process logs to its own file
+under `/tmp`.
+
+Every wait is bounded: `timeout` gives it at most 120 s. Where one runs out, its command prints
+the last 50 lines of that part's log and fails. Stop the round there and report those lines; do
+not retry the wait with a longer limit.
 
 1. Create the Python environment:
 
@@ -39,7 +58,23 @@ Run these from the repository root. Each long-running process logs to its own fi
                     ("00000000-0000-4000-8000-00000000a001", "Local", "local", "00000000-0000-4000-8000-00000000a002", "Other", "qa-other"))'
    ```
 
-3. Export the database settings the backend and the worker read:
+3. Check that `rls_user`, the role the backend connects as, has neither SUPERUSER nor
+   BYPASSRLS (`pg_roles.rolsuper`, `rolbypassrls`). Either one lets the backend read every
+   organization's rows past row-level security, so flows 5 and 6 would prove nothing. If this
+   command fails, stop the round and report its message.
+
+   ```bash
+   .venv/bin/python -c 'import os, sys, psycopg
+   with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+       row = conn.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = %s", (sys.argv[1],)).fetchone()
+   if row is None:
+       sys.exit(f"stop the round: the role {sys.argv[1]} does not exist")
+   if row[0] or row[1]:
+       sys.exit(f"stop the round: {sys.argv[1]} has rolsuper={row[0]} rolbypassrls={row[1]}")
+   print(f"{sys.argv[1]}: rolsuper=False rolbypassrls=False")' rls_user
+   ```
+
+4. Export the database settings the backend and the worker read:
    - `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_SUPERUSER` and `DB_SUPERUSER_PASSWORD` come from
      `DATABASE_URL`.
    - `RLS_PASSWORD` is the `rls_user` password set in `database/init/00-roles.sql`.
@@ -54,41 +89,62 @@ Run these from the repository root. Each long-running process logs to its own fi
    export RLS_PASSWORD="$(sed -n "s/.*PASSWORD '\([^']*\)'.*/\1/p" database/init/00-roles.sql)"
    ```
 
-4. Start the backend:
-
-   ```bash
-   ENV_TYPE=local AUTH_MODE=standin PORT=8082 CORS_ORIGIN=http://localhost:9000 \
-   STANDIN_ORG_ID=00000000-0000-4000-8000-00000000a001 DB_USER=rls_user DB_PASSWORD="$RLS_PASSWORD" \
-     go -C backend run ./cmd/server > /tmp/backend.log 2>&1 &
-   ```
-
-   - It reads `QA_LOGIN_USER`, `QA_LOGIN_PASSWORD`, `SESSION_SIGNING_KEY` and `REDIS_HOST` from
-     the round's environment as they are.
-   - Wait for the log line `listening … auth_mode=standin env_type=local cache=true`.
-     `cache=false` means `REDIS_HOST` is missing.
-
-5. Start the worker and the poller. They connect as the database owner and reach Temporal at
-   `$TEMPORAL_SERVER_ADDRESS`. `TAGGER_URL` is the placeholder `docker-compose.yaml` uses: there
-   is no real tagging service.
+5. Start the worker and the poller, before the backend. They connect as the database owner and
+   reach Temporal at `$TEMPORAL_SERVER_ADDRESS`. `TAGGER_URL` is the placeholder
+   `docker-compose.yaml` uses: there is no real tagging service.
 
    ```bash
    ENV_TYPE=local TAGGER_URL=https://tagger.invalid .venv/bin/python -m orchestrator.worker > /tmp/worker.log 2>&1 &
    ENV_TYPE=local .venv/bin/python -m orchestrator.poller > /tmp/poller.log 2>&1 &
+   timeout 120 sh -c 'until grep -q "worker polling task queue sandbox-task-queue" /tmp/worker.log; do sleep 1; done' \
+     || { echo "worker: not polling within 120 s; last lines of /tmp/worker.log:"; tail -n 50 /tmp/worker.log; false; }
+   timeout 120 sh -c 'until grep -q "poller started" /tmp/poller.log; do sleep 1; done' \
+     || { echo "poller: not started within 120 s; last lines of /tmp/poller.log:"; tail -n 50 /tmp/poller.log; false; }
    ```
 
-   Check that `worker polling task queue sandbox-task-queue` and `poller started` appear in their
-   logs. If they say `DB_SUPERUSER must be SUPERUSER or hold BYPASSRLS`, the database user is
-   wrong; that is not a defect in the change.
+   The waits look for `worker polling task queue sandbox-task-queue` and `poller started`. If
+   the logs say `DB_SUPERUSER must be SUPERUSER or hold BYPASSRLS`, the database user is wrong;
+   that is not a defect in the change.
 
-6. Start the frontend on port 9000. That port matches `CORS_ORIGIN`; Vite's default 5173 would be
-   refused by the backend's CORS check.
+6. Start the backend. It is built first, so its wait covers starting, not compiling:
+
+   ```bash
+   go -C backend build -o /tmp/sandbox-server ./cmd/server
+   ENV_TYPE=local AUTH_MODE=standin PORT=8082 CORS_ORIGIN=http://localhost:9000 \
+   STANDIN_ORG_ID=00000000-0000-4000-8000-00000000a001 DB_USER=rls_user DB_PASSWORD="$RLS_PASSWORD" \
+     /tmp/sandbox-server > /tmp/backend.log 2>&1 &
+   timeout 120 sh -c 'until grep -q "msg=listening" /tmp/backend.log; do sleep 1; done' \
+     || { echo "backend: no listening line within 120 s; last lines of /tmp/backend.log:"; tail -n 50 /tmp/backend.log; false; }
+   grep "msg=listening" /tmp/backend.log
+   ```
+
+   - It reads `QA_LOGIN_USER`, `QA_LOGIN_PASSWORD`, `SESSION_SIGNING_KEY` and `REDIS_HOST` from
+     the round's environment as they are.
+   - The line must read `listening … auth_mode=standin env_type=local cache=true`.
+     `cache=false` means `REDIS_HOST` is missing.
+
+7. Serve the frontend from a production build on port 9000, not from Vite's dev server. That
+   port matches `CORS_ORIGIN`; any other would be refused by the backend's CORS check. No
+   `VITE_*` variable is set, so the build signs in with the stand-in form against
+   `http://localhost:8082`, as `frontend/src/main.tsx` reads.
 
    ```bash
    npm --prefix frontend ci
-   npm --prefix frontend run dev -- --host 127.0.0.1 --port 9000 --strictPort > /tmp/frontend.log 2>&1 &
+   npm --prefix frontend run build
+   npm --prefix frontend run preview -- --host 127.0.0.1 --port 9000 --strictPort > /tmp/frontend.log 2>&1 &
+   timeout 120 sh -c 'until curl -fs -o /dev/null http://127.0.0.1:9000/; do sleep 1; done' \
+     || { echo "frontend: not serving within 120 s; last lines of /tmp/frontend.log:"; tail -n 50 /tmp/frontend.log; false; }
    ```
 
-7. Check that `curl -s http://localhost:8082/healthz` returns `{"status":"ok"}`.
+8. Check `/healthz`:
+
+   ```bash
+   timeout 120 sh -c 'until curl -fs -o /dev/null http://localhost:8082/healthz; do sleep 1; done' \
+     || { echo "backend: no /healthz within 120 s; last lines of /tmp/backend.log:"; tail -n 50 /tmp/backend.log; false; }
+   curl -s http://localhost:8082/healthz
+   ```
+
+   It returns `{"status":"ok"}`.
 
 ## Flows
 
@@ -100,8 +156,11 @@ Run these from the repository root. Each long-running process logs to its own fi
 
 1. Open `http://localhost:9000` in the browser. The "Sign in" form shows.
 2. Submit `$QA_LOGIN_USER` with a wrong password. Expect the alert "Wrong username or password."
-3. Sign in with `$QA_LOGIN_USER` and `$QA_LOGIN_PASSWORD`. Expect the "Creatives" page: the
-   organization `local`'s list, or "No creatives yet." on a fresh database.
+   Read it by its text in the page, not from a screenshot: the username field still holds
+   `$QA_LOGIN_USER`. Clear both fields before any screenshot of the form.
+3. Sign in with `$QA_LOGIN_USER` and `$QA_LOGIN_PASSWORD`, with no screenshot before submitting.
+   Expect the "Creatives" page: the organization `local`'s list, or "No creatives yet." on a
+   fresh database.
 4. Reload the page. You stay signed in: the token is in `sessionStorage` under
    `sandbox.session`.
 5. Click "Sign out". The form returns and the token is gone.
@@ -155,27 +214,80 @@ Check the roles:
 
 ### 5. Read-through cache (Redis)
 
-Only settled creatives (`tagged` or `failed`) are cached. Pick one from flow 4 and read it twice:
+Only settled creatives (`tagged` or `failed`) are cached, and the first read of a settled
+creative caches it for 60 s. So this flow adds a NEW creative and reads it only once it has
+settled. Never use a creative flow 4 already read: its first read here can already be a `hit`.
 
-```bash
-curl -si -H "Authorization: Bearer test-local-user" http://localhost:8082/v1/creatives/<id>
-```
+1. Add a creative as `test-local-user`, and do not read it:
 
-1. The first read has `X-Cache: miss`.
-2. The second has `X-Cache: hit` and an identical body. This second read is served from Redis.
-3. A creative still `pending` gives `X-Cache: miss` on every read.
-4. Reading the cached creative with `test-qa-other-user` returns `404` with `X-Cache: miss`: a
-   hit is served only to the owning organization.
-5. Optional: after 60 s the entry expires, and the next read is a `miss` again.
+   ```bash
+   id=$(curl -s -H "Authorization: Bearer test-local-user" -H "Content-Type: application/json" \
+     -d '{"name":"Cache check banner"}' http://localhost:8082/v1/creatives \
+     | .venv/bin/python -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+   echo "$id"
+   ```
+
+2. Wait until its workflow `tag-$id` has completed: the poller's `started tag-$id`, and the row
+   `tagged`. Both come from the poller's log and the database, not the API, so nothing reads the
+   creative before step 3:
+
+   ```bash
+   timeout 60 sh -c "until grep -q 'started tag-$id' /tmp/poller.log; do sleep 1; done" \
+     || { echo "poller: no started tag-$id within 60 s; last lines of /tmp/poller.log:"; tail -n 50 /tmp/poller.log; false; }
+   timeout 60 .venv/bin/python -c 'import os, sys, time, psycopg
+   with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+       while (status := conn.execute("SELECT status FROM creatives WHERE id = %s", (sys.argv[1],)).fetchone()[0]) == "pending":
+           time.sleep(1)
+   print(status)' "$id"
+   ```
+
+   It prints `tagged`.
+
+3. Read it twice:
+
+   ```bash
+   curl -si -H "Authorization: Bearer test-local-user" http://localhost:8082/v1/creatives/$id
+   ```
+
+   1. The first read has `X-Cache: miss`.
+   2. The second has `X-Cache: hit` and an identical body. This second read is served from
+      Redis.
+
+4. A creative still `pending` gives `X-Cache: miss` on every read.
+5. Reading the cached creative `$id` with `test-qa-other-user` returns `404` with
+   `X-Cache: miss`: a hit is served only to the owning organization.
+6. Optional: after 60 s the entry expires, and the next read is a `miss` again.
 
 The stand-in session token from flow 2 works here as well (`Bearer <sandbox.session value>`).
 
-### 6. Organization isolation (Postgres row-level security)
+### 6. Organization isolation (Postgres row-level security), both ways
+
+`qa-other` cannot see `local`'s creatives:
 
 1. `GET /v1/creatives` with `test-qa-other-user` returns `[]`.
 2. `GET /v1/creatives/<id>` with `test-qa-other-user`, for a `local` creative, returns `404`.
-3. Back in the UI, signed in through the form, the list shows the test user's creatives from
-   flow 4 too: both act in the organization `local`.
+
+`local` cannot see `qa-other`'s creatives. Run this after steps 1 and 2, whose `[]` holds only
+until `qa-other` has a creative:
+
+3. Add a creative as `test-qa-other-user`, then look for it as `test-local-user`:
+
+   ```bash
+   other=$(curl -s -H "Authorization: Bearer test-qa-other-user" -H "Content-Type: application/json" \
+     -d '{"name":"Other org banner"}' http://localhost:8082/v1/creatives \
+     | .venv/bin/python -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+   curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer test-qa-other-user" http://localhost:8082/v1/creatives/$other
+   curl -s -H "Authorization: Bearer test-local-user" http://localhost:8082/v1/creatives \
+     | .venv/bin/python -c 'import json, sys; print(sys.argv[1] in [c["id"] for c in json.load(sys.stdin)])' "$other"
+   curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer test-local-user" http://localhost:8082/v1/creatives/$other
+   ```
+
+   1. `test-qa-other-user` gets `200` on it, so the id is real.
+   2. `test-local-user`'s list does not contain it: `False`.
+   3. `test-local-user` gets `404` on its id.
+
+4. Back in the UI, signed in through the form, the list shows the test user's creatives from
+   flow 4 too: both act in the organization `local`. It does not show `Other org banner`.
 
 <!-- forge-composed: start. Forge writes this section from the survey's record of outside services, and a later survey pass replaces it. -->
 ## Signing in
