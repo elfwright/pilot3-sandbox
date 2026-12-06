@@ -9,13 +9,13 @@
 #                every test when no `temporal` is on PATH
 # The base, python:3.12-bookworm (Debian 12, glibc 2.36, built on buildpack-deps), already holds
 # bash, coreutils, ca-certificates, git, make and curl.
-FROM golang:1.23-bookworm AS go
-FROM node:22-bookworm-slim AS node
-FROM eclipse-temurin:17-jre AS java
-FROM temporalio/temporal:latest AS temporal
-FROM openapitools/openapi-generator-cli:v7.28.0 AS openapi-generator
+FROM golang:1.23-bookworm@sha256:167053a2bb901972bf2c1611f8f52c44d5fe7e762e5cab213708d82c421614db AS go
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node
+FROM eclipse-temurin:17-jre@sha256:d5ba8a33c5ed157816c148ec3010926438430d197cd435324c9ef17fd86df75f AS java
+FROM temporalio/temporal:latest@sha256:b228dadf9cdb6c7c02a1394b89dd76f827aac9760e458fce42f0899a10141225 AS temporal
+FROM openapitools/openapi-generator-cli:v7.28.0@sha256:249e571fca62e542534772bbc20a9f9f76bccedd3632c865a9c12a0450cbfb30 AS openapi-generator
 
-FROM python:3.12-bookworm
+FROM python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7
 LABEL com.forge.harness=mounted
 
 COPY --from=go /usr/local/go /usr/local/go
