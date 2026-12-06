@@ -1,9 +1,9 @@
 {
   "postgres": {
-    "image": "postgres:16"
+    "image": "postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
   },
   "browser": {
-    "image": "chromedp/headless-shell:latest"
+    "image": "chromedp/headless-shell:159.0.8154.59@sha256:61b560cea3966a0a935563cc1c4a17b92541bde7b75901301aef75576644d496"
   },
   "caches": [
     "GOCACHE",
@@ -11,7 +11,7 @@
     "PIP_CACHE_DIR"
   ],
   "redis": {
-    "image": "redis:7.0-alpine",
+    "image": "redis:7.0-alpine@sha256:c9d92d840fd011c908f040592857c724ae6d877f2aba5c40ad963276507386b2",
     "user": "999:1000",
     "port": 6379,
     "variable": "REDIS_HOST",
@@ -21,7 +21,7 @@
     ]
   },
   "temporal": {
-    "image": "temporalio/temporal:latest",
+    "image": "temporalio/temporal:1.10.1@sha256:b228dadf9cdb6c7c02a1394b89dd76f827aac9760e458fce42f0899a10141225",
     "user": "1000:1000",
     "port": 7233,
     "variable": "TEMPORAL_SERVER_ADDRESS",
@@ -34,5 +34,10 @@
       "0.0.0.0",
       "--headless"
     ]
-  }
+  },
+  "loopbackHosts": [
+    "db",
+    "redis",
+    "temporal"
+  ]
 }

@@ -45,6 +45,11 @@ td {
   padding: 0.4rem;
   border-bottom: 1px solid #e3e5e8;
 }
+/* A name or tag with no spaces wraps inside the card instead of widening the table. */
+td:first-child,
+td:last-child {
+  overflow-wrap: anywhere;
+}
 .status-pending {
   color: #8a6d00;
 }
