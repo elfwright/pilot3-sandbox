@@ -1,0 +1,179 @@
+{
+  "steps": [
+    {
+      "name": "codegen-jar",
+      "command": [
+        "install",
+        "-D",
+        "-m",
+        "0644",
+        "/opt/openapi-generator/openapi-generator-cli-7.28.0.jar",
+        ".tools/openapi-generator/7.28.0.jar"
+      ]
+    },
+    {
+      "name": "codegen",
+      "command": [
+        "make",
+        "generate"
+      ]
+    },
+    {
+      "name": "codegen-stage",
+      "command": [
+        "git",
+        "add",
+        "-N",
+        "--",
+        "backend/internal/models",
+        "sdks",
+        "orchestrator/models"
+      ]
+    },
+    {
+      "name": "codegen-diff",
+      "command": [
+        "git",
+        "diff",
+        "--exit-code",
+        "--",
+        "backend/internal/models",
+        "sdks",
+        "orchestrator/models"
+      ]
+    },
+    {
+      "name": "frontend-install",
+      "command": [
+        "npm",
+        "--prefix",
+        "frontend",
+        "ci"
+      ]
+    },
+    {
+      "name": "frontend-test",
+      "command": [
+        "npm",
+        "--prefix",
+        "frontend",
+        "run",
+        "test:ci"
+      ],
+      "runsTests": true,
+      "runsToEnd": true
+    },
+    {
+      "name": "backend-test",
+      "command": [
+        "go",
+        "-C",
+        "backend",
+        "test",
+        "./..."
+      ],
+      "runsTests": true,
+      "runsToEnd": true
+    },
+    {
+      "name": "python-venv",
+      "command": [
+        "python3",
+        "-m",
+        "venv",
+        ".venv"
+      ]
+    },
+    {
+      "name": "python-deps",
+      "command": [
+        ".venv/bin/python",
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "-r",
+        "orchestrator/requirements.txt",
+        "-r",
+        "orchestrator/requirements-dev.txt"
+      ]
+    },
+    {
+      "name": "orchestrator-test",
+      "command": [
+        ".venv/bin/python",
+        "-m",
+        "pytest"
+      ],
+      "runsTests": true,
+      "runsToEnd": true
+    },
+    {
+      "name": "db-roles",
+      "command": [
+        ".venv/bin/python",
+        "-c",
+        "import os, sys, psycopg\nwith psycopg.connect(os.environ['DATABASE_URL'], autocommit=True) as conn:\n    conn.execute(open(sys.argv[1]).read())",
+        "database/init/00-roles.sql"
+      ]
+    },
+    {
+      "name": "migrate-up",
+      "command": [
+        "env",
+        "PGSSLMODE=disable",
+        "go",
+        "-C",
+        "database",
+        "run",
+        "./cmd/migrate",
+        "up"
+      ]
+    },
+    {
+      "name": "check-schema",
+      "command": [
+        ".venv/bin/python",
+        "database/check_schema.py"
+      ]
+    },
+    {
+      "name": "rls-check",
+      "command": [
+        ".venv/bin/python",
+        "-c",
+        "import os, sys, psycopg\nA, B = '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'\nwith psycopg.connect(os.environ['DATABASE_URL'], autocommit=True) as conn:\n    conn.add_notice_handler(lambda n: print(n.message_primary))\n    conn.execute(f\"INSERT INTO organizations (id, name, external_org_id) VALUES ('{A}', 'A', 'ci-a'), ('{B}', 'B', 'ci-b')\")\n    conn.execute(f\"INSERT INTO creatives (organization_id, name) VALUES ('{B}', 'b')\")\n    conn.execute('SET ROLE rls_user')\n    conn.execute(open(sys.argv[1]).read())",
+        "database/rls_check.sql"
+      ]
+    },
+    {
+      "name": "migrate-down",
+      "command": [
+        "env",
+        "PGSSLMODE=disable",
+        "go",
+        "-C",
+        "database",
+        "run",
+        "./cmd/migrate",
+        "down"
+      ]
+    }
+  ],
+  "besideLaterSteps": [
+    "frontend-test",
+    "backend-test"
+  ],
+  "testModuleCache": "GOMODCACHE",
+  "rerunTestFile": [
+    ".venv/bin/python",
+    "-m",
+    "pytest",
+    "{file}"
+  ],
+  "failingTestFile": [
+    "FAILED {file}::",
+    "ERROR {file}::",
+    "ERROR {file} - "
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "chain": [
+    "database/migrations"
+  ],
+  "extensions": [
+    ".up.sql"
+  ],
+  "destructive": "\\b(DROP\\s+(?!(DEFAULT|NOT\\s+NULL|INDEX|IDENTITY|EXPRESSION)\\b)\\S|RENAME\\b|TRUNCATE\\b)",
+  "gateSteps": [
+    "db-roles",
+    "migrate-up",
+    "check-schema",
+    "rls-check",
+    "migrate-down"
+  ],
+  "stepInputs": [
+    "database",
+    "orchestrator/requirements.txt"
+  ]
+}

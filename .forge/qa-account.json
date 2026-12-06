@@ -1,0 +1,6 @@
+{
+  "secrets": [
+    "QA_LOGIN_USER",
+    "QA_LOGIN_PASSWORD"
+  ]
+}
