@@ -1,0 +1,7 @@
+{
+  "globs": [
+    "backend/internal/models/**",
+    "sdks/**",
+    "orchestrator/models/**"
+  ]
+}
