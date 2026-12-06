@@ -283,6 +283,77 @@ async def test_cache_flow_reads_only_a_new_creative_once_it_has_settled(caplog):
     assert "Never use a creative flow 4 already read" in FLOW_5
 
 
+@pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="needs DATABASE_URL")
+def test_cache_flow_settle_wait_that_runs_out_fails_and_prints_the_workers_log_tail(
+    tmp_path,
+):
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+
+    block = next(
+        b
+        for b in re.findall(r"```bash\n(.*?)```", FLOW_5, re.DOTALL)
+        if "SELECT status FROM creatives" in b
+    )
+    # Step 2 as written, with each limit cut to 1 s and the logs moved to tmp_path.
+    command = re.sub(r"^   ", "", block, flags=re.MULTILINE)
+    command = re.sub(r"\btimeout \d+ ", "timeout 1 ", command)
+    command = command.replace(".venv/bin/python", sys.executable)
+    for part in ("poller", "worker"):
+        command = command.replace(f"/tmp/{part}.log", str(tmp_path / f"{part}.log"))
+    creative = str(uuid.uuid4())
+    (tmp_path / "poller.log").write_text(f"started tag-{creative}\n")
+    (tmp_path / "worker.log").write_text("first line\nlast line before the timeout\n")
+    name = f"qa_probe_{uuid.uuid4().hex[:8]}"
+    schema = sql.Identifier(name)
+    env = {
+        **os.environ,
+        "id": creative,
+        "DATABASE_URL": make_conninfo(
+            os.environ["DATABASE_URL"], options=f"-c search_path={name}"
+        ),
+    }
+
+    def settle() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", "-c", command],
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+        try:
+            conn.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+            conn.execute(
+                sql.SQL(
+                    "CREATE TABLE {}.creatives (id uuid PRIMARY KEY, status text NOT NULL)"
+                ).format(schema)
+            )
+            conn.execute(
+                sql.SQL("INSERT INTO {}.creatives VALUES (%s, 'pending')").format(
+                    schema
+                ),
+                (creative,),
+            )
+            pending = settle()
+            conn.execute(
+                sql.SQL("UPDATE {}.creatives SET status = 'tagged'").format(schema)
+            )
+            tagged = settle()
+        finally:
+            conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(schema))
+    assert pending.returncode != 0
+    assert pending.stdout.startswith(f"creative {creative}: still pending"), (
+        pending.stdout
+    )
+    assert pending.stdout.endswith("last line before the timeout\n")
+    assert (tagged.returncode, tagged.stdout) == (0, "tagged\n"), tagged.stderr
+
+
 def test_isolation_flow_checks_both_directions():
     other_list = FLOW_6.index(
         "`GET /v1/creatives` with `test-qa-other-user` returns `[]`"
@@ -298,6 +369,22 @@ def test_isolation_flow_checks_both_directions():
     )
     assert other_list < other_adds < local_list < local_get
     assert "`test-local-user` gets `404` on its id" in FLOW_6
+    # The list check, run as written, prints `[]` where the list holds nothing for the id.
+    check = re.search(r"\| \.venv/bin/python -c '([^']*)' \"\$other\"", FLOW_6)[1]
+
+    def listed(creatives) -> str:
+        return subprocess.run(
+            [sys.executable, "-c", check, "other-id"],
+            input=json.dumps(creatives),
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout
+
+    assert listed([{"id": "local-id"}]) == "[]\n"
+    assert listed([{"id": "local-id"}, {"id": "other-id"}]) == '[{"id": "other-id"}]\n'
+    assert "`test-local-user`'s list holds nothing for it: `[]`" in FLOW_6
 
 
 def test_qa_states_the_no_secret_value_rule_outside_the_composed_block():

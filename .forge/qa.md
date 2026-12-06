@@ -238,7 +238,8 @@ settled. Never use a creative flow 4 already read: its first read here can alrea
    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
        while (status := conn.execute("SELECT status FROM creatives WHERE id = %s", (sys.argv[1],)).fetchone()[0]) == "pending":
            time.sleep(1)
-   print(status)' "$id"
+   print(status)' "$id" \
+     || { echo "creative $id: still pending after 60 s; last lines of /tmp/worker.log:"; tail -n 50 /tmp/worker.log; false; }
    ```
 
    It prints `tagged`.
@@ -278,12 +279,12 @@ until `qa-other` has a creative:
      | .venv/bin/python -c 'import json, sys; print(json.load(sys.stdin)["id"])')
    curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer test-qa-other-user" http://localhost:8082/v1/creatives/$other
    curl -s -H "Authorization: Bearer test-local-user" http://localhost:8082/v1/creatives \
-     | .venv/bin/python -c 'import json, sys; print(sys.argv[1] in [c["id"] for c in json.load(sys.stdin)])' "$other"
+     | .venv/bin/python -c 'import json, sys; print(json.dumps([c for c in json.load(sys.stdin) if c["id"] == sys.argv[1]]))' "$other"
    curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer test-local-user" http://localhost:8082/v1/creatives/$other
    ```
 
    1. `test-qa-other-user` gets `200` on it, so the id is real.
-   2. `test-local-user`'s list does not contain it: `False`.
+   2. `test-local-user`'s list holds nothing for it: `[]`.
    3. `test-local-user` gets `404` on its id.
 
 4. Back in the UI, signed in through the form, the list shows the test user's creatives from
