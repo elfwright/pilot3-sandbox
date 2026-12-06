@@ -33,8 +33,9 @@ Run these from the repository root, in order. Each long-running process logs to 
 under `/tmp`.
 
 Every wait is bounded: `timeout` gives it at most 120 s. Where one runs out, its command prints
-the last 100 lines of that part's log and fails: a failed Temporal connect's traceback runs past
-50. Stop the round there and report those lines; do not retry the wait with a longer limit.
+the last 100 lines of that part's log and fails: a failed Temporal connect logs about 30 retry
+lines before its traceback, past 50 lines in all. Stop the round there and report those lines;
+do not retry the wait with a longer limit.
 
 1. Create the Python environment:
 
